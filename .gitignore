@@ -221,3 +221,5 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+files/command-configure_5.1.0-6.ubuntu24_amd64.deb
+files/srvadmin-hapi_9.5.0_amd64.deb

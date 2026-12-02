@@ -1,0 +1,182 @@
+---
+- name: Build Bootable Ubuntu 24.04 Hardware Capture ISO
+  hosts: localhost
+  connection: local
+  become: true
+
+  vars:
+    work_dir: "{{ playbook_dir }}/build"
+    chroot_dir: "{{ work_dir }}/chroot"
+    iso_dir: "{{ work_dir }}/iso"
+    output_iso: "{{ playbook_dir }}/tt-capture-ubuntu24.04.iso"
+    ubuntu_release: "noble"
+    ubuntu_mirror: "http://archive.ubuntu.com/ubuntu"
+    wifi_ssid: "TT-ClientDevices"
+    wifi_psk: ""
+
+  tasks:
+    - name: Install host build dependencies
+      ansible.builtin.apt:
+        name:
+          - debootstrap
+          - squashfs-tools
+          - xorriso
+          - grub-pc-bin
+          - grub-efi-amd64-bin
+          - mtools
+          - dosfstools
+        state: present
+        update_cache: true
+
+    - name: Clean previous build directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ iso_dir }}"
+
+    - name: Create build directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - "{{ chroot_dir }}"
+        - "{{ iso_dir }}/casper"
+        - "{{ iso_dir }}/boot/grub"
+
+    - name: Bootstrap minimal Ubuntu 24.04 rootfs
+      ansible.builtin.command:
+        cmd: "debootstrap --arch=amd64 {{ ubuntu_release }} {{ chroot_dir }} {{ ubuntu_mirror }}"
+        creates: "{{ chroot_dir }}/etc/os-release"
+
+    - name: Configure apt sources inside chroot
+      ansible.builtin.copy:
+        dest: "{{ chroot_dir }}/etc/apt/sources.list"
+        content: |
+          deb {{ ubuntu_mirror }} {{ ubuntu_release }} main restricted universe multiverse
+          deb {{ ubuntu_mirror }} {{ ubuntu_release }}-updates main restricted universe multiverse
+          deb http://security.ubuntu.com/ubuntu {{ ubuntu_release }}-security main restricted universe multiverse
+
+    - name: Copy Dell .deb packages into chroot
+      ansible.builtin.copy:
+        src: "files/{{ item }}"
+        dest: "{{ chroot_dir }}/tmp/{{ item }}"
+      loop:
+        - srvadmin-hapi_9.5.0_amd64.deb
+        - command-configure_5.1.0-6.ubuntu24_amd64.deb
+
+    - name: Copy capture script into chroot
+      ansible.builtin.copy:
+        src: "files/tt_capture.py"
+        dest: "{{ chroot_dir }}/usr/local/bin/tt_capture.py"
+        mode: "0755"
+
+    - name: Copy capture service file
+      ansible.builtin.copy:
+        src: "templates/tt-capture.service"
+        dest: "{{ chroot_dir }}/etc/systemd/system/tt-capture.service"
+        mode: "0644"
+
+    - name: Ensure NetworkManager system-connections directory exists
+      ansible.builtin.file:
+        path: "{{ chroot_dir }}/etc/NetworkManager/system-connections"
+        state: directory
+        mode: "0755"
+
+    - name: Allow NetworkManager to manage all network interfaces
+      ansible.builtin.copy:
+        dest: "{{ chroot_dir }}/etc/NetworkManager/conf.d/10-globally-managed-devices.conf"
+        mode: "0644"
+        content: |
+          [keyfile]
+          unmanaged-devices=none
+
+    - name: Template pre-configured Wi-Fi profile
+      ansible.builtin.template:
+        src: "templates/workshop-wifi.nmconnection.j2"
+        dest: "{{ chroot_dir }}/etc/NetworkManager/system-connections/workshop-wifi.nmconnection"
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Configure chroot, install packages, and build initramfs
+      block:
+        - name: Mount virtual filesystems for chroot
+          ansible.builtin.shell: |
+            mount --bind /dev {{ chroot_dir }}/dev
+            mount --bind /dev/pts {{ chroot_dir }}/dev/pts
+            mount -t proc proc {{ chroot_dir }}/proc
+            mount -t sysfs sysfs {{ chroot_dir }}/sys
+            cp /etc/resolv.conf {{ chroot_dir }}/etc/resolv.conf
+
+        - name: Install kernel, casper, hardware tools, and Dell Command Configure
+          ansible.builtin.shell: |
+            chroot {{ chroot_dir }} /bin/bash -e -c '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update
+              apt-get install -y --no-install-recommends \
+                linux-generic \
+                linux-firmware \
+                casper \
+                systemd-sysv \
+                systemd-resolved \
+                network-manager \
+                wpasupplicant \
+                rfkill \
+                ca-certificates \
+                python3 \
+                python3-requests \
+                dmidecode \
+                pciutils \
+                util-linux \
+                edid-decode \
+                iproute2 \
+                iputils-ping \
+                libxml2
+
+              # Install Dell HAPI first, then Command Configure
+              apt-get install -y /tmp/srvadmin-hapi_9.5.0_amd64.deb
+              apt-get install -y /tmp/command-configure_5.1.0-6.ubuntu24_amd64.deb
+              rm -f /tmp/*.deb
+
+              # Enable networking and capture service; disable tty1 login prompt
+              systemctl enable NetworkManager
+              systemctl enable NetworkManager-wait-online
+              systemctl enable systemd-resolved
+              systemctl enable tt-capture.service
+              systemctl mask getty@tty1.service
+
+              # Rebuild initramfs and clean apt cache
+              update-initramfs -u -k all
+              apt-get clean
+              rm -rf /var/lib/apt/lists/*
+              
+              rm -f /etc/resolv.conf
+              ln -s /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+            '
+      always:
+        - name: Unmount virtual filesystems
+          ansible.builtin.shell: |
+            umount -lf {{ chroot_dir }}/dev/pts || true
+            umount -lf {{ chroot_dir }}/dev || true
+            umount -lf {{ chroot_dir }}/proc || true
+            umount -lf {{ chroot_dir }}/sys || true
+
+    - name: Copy kernel and initrd to ISO staging directory
+      ansible.builtin.shell: |
+        cp {{ chroot_dir }}/boot/vmlinuz-* {{ iso_dir }}/casper/vmlinuz
+        cp {{ chroot_dir }}/boot/initrd.img-* {{ iso_dir }}/casper/initrd
+
+    - name: Create squashfs image
+      ansible.builtin.command:
+        cmd: "mksquashfs {{ chroot_dir }} {{ iso_dir }}/casper/filesystem.squashfs -comp xz -e boot"
+
+    - name: Copy GRUB configuration
+      ansible.builtin.copy:
+        src: "templates/grub.cfg"
+        dest: "{{ iso_dir }}/boot/grub/grub.cfg"
+
+    - name: Build hybrid BIOS/UEFI bootable ISO
+      ansible.builtin.command:
+        cmd: "grub-mkrescue -o {{ output_iso }} {{ iso_dir }}"

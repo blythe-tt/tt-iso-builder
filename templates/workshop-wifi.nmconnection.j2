@@ -1,0 +1,19 @@
+[connection]
+id={{ wifi_ssid }}
+uuid=a1b2c3d4-e5f6-4789-a012-3456789abcde
+type=wifi
+autoconnect=true
+
+[wifi]
+mode=infrastructure
+ssid={{ wifi_ssid }}
+
+[wifi-security]
+key-mgmt=wpa-psk
+psk={{ wifi_psk }}
+
+[ipv4]
+method=auto
+
+[ipv6]
+method=auto
