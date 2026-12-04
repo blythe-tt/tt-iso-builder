@@ -13,6 +13,9 @@
     ubuntu_mirror: "http://archive.ubuntu.com/ubuntu"
     wifi_ssid: "TT-ClientDevices"
     wifi_psk: ""
+    smb_user: "smbreadexec"
+    smb_pass: ""
+    smb_domain: ""
 
   tasks:
     - name: Install host build dependencies
@@ -66,10 +69,10 @@
         - srvadmin-hapi_9.5.0_amd64.deb
         - command-configure_5.1.0-6.ubuntu24_amd64.deb
 
-    - name: Copy capture script into chroot
+    - name: Copy launcher script into chroot
       ansible.builtin.copy:
-        src: "files/tt_capture.py"
-        dest: "{{ chroot_dir }}/usr/local/bin/tt_capture.py"
+        src: "templates/tt-launcher.sh"
+        dest: "{{ chroot_dir }}/usr/local/bin/tt-launcher.sh"
         mode: "0755"
 
     - name: Copy capture service file
@@ -100,6 +103,23 @@
         group: root
         mode: "0600"
 
+    - name: Ensure /etc/samba directory exists
+      ansible.builtin.file:
+        path: "{{ chroot_dir }}/etc/samba"
+        state: directory
+        mode: "0755"
+
+    - name: Write Samba credentials file
+      ansible.builtin.copy:
+        dest: "{{ chroot_dir }}/etc/samba/creds"
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          username={{ smb_user }}
+          password={{ smb_pass }}
+          {% if smb_domain %}domain={{ smb_domain }}{% endif %}
+
     - name: Configure chroot, install packages, and build initramfs
       block:
         - name: Mount virtual filesystems for chroot
@@ -108,6 +128,7 @@
             mount --bind /dev/pts {{ chroot_dir }}/dev/pts
             mount -t proc proc {{ chroot_dir }}/proc
             mount -t sysfs sysfs {{ chroot_dir }}/sys
+            rm -f {{ chroot_dir }}/etc/resolv.conf
             cp /etc/resolv.conf {{ chroot_dir }}/etc/resolv.conf
 
         - name: Install kernel, casper, hardware tools, and Dell Command Configure
@@ -133,7 +154,9 @@
                 edid-decode \
                 iproute2 \
                 iputils-ping \
-                libxml2
+                libxml2 \
+                cifs-utils \
+                nfs-common
 
               # Install Dell HAPI first, then Command Configure
               apt-get install -y /tmp/srvadmin-hapi_9.5.0_amd64.deb
@@ -151,7 +174,7 @@
               update-initramfs -u -k all
               apt-get clean
               rm -rf /var/lib/apt/lists/*
-              
+
               rm -f /etc/resolv.conf
               ln -s /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
             '

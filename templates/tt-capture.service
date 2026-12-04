@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/python3 /usr/local/bin/tt_capture.py
+ExecStart=/usr/local/bin/tt-launcher.sh
 StandardInput=tty
 StandardOutput=tty
 StandardError=tty
